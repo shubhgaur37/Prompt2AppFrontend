@@ -1,0 +1,98 @@
+import { AlertCircle, X, Wrench, ChevronDown, ChevronRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+export interface RuntimeError {
+  message: string;
+  source?: string;
+  lineno?: number;
+  colno?: number;
+  filename?: string;
+  stack?: string;
+  occurrences: number;
+}
+
+interface RuntimeErrorAlertProps {
+  errors: RuntimeError[];
+  onDismiss: () => void;
+  canFix: boolean;
+  onFix: (errors: RuntimeError[]) => void;
+}
+
+export function RuntimeErrorAlert({ errors, onDismiss, onFix, canFix }: RuntimeErrorAlertProps) {
+  if (errors.length === 0) return null;
+
+  return (
+    <div className="absolute bottom-4 left-4 z-50 flex flex-col w-[400px] max-w-[calc(100%_-_2rem)] max-h-[min(420px,60%)] bg-[#1e1e20] border border-red-500/20 rounded-xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom-5 fade-in duration-300">
+        {/* Header */}
+        <div className="shrink-0 flex items-center justify-between p-4 bg-red-500/10 border-b border-red-500/10">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-full bg-red-500/20 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-5 h-5 text-red-500" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-white">Issues Detected</h3>
+              <p className="text-xs text-red-400" aria-live="polite">
+                {errors.length} {errors.length === 1 ? "error" : "errors"} found
+              </p>
+            </div>
+          </div>
+          <button onClick={onDismiss} aria-label="Dismiss errors" className="text-zinc-400 hover:text-white transition-colors">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Only the list scrolls, keeping the header and repair button visible. */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain divide-y divide-zinc-800/70" tabIndex={0} aria-label="Detected preview errors">
+          {errors.map((error) => (
+            <details key={JSON.stringify([error.source, error.filename, error.lineno, error.colno, error.message])} className="group p-3">
+              <summary className="flex items-start gap-2 text-zinc-300 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+                <ChevronRight className="w-4 h-4 mt-0.5 text-zinc-500 shrink-0 group-open:hidden" />
+                <ChevronDown className="w-4 h-4 mt-0.5 text-zinc-500 shrink-0 hidden group-open:block" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center flex-wrap gap-2 mb-1">
+                    <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/10">
+                      {error.source || "Runtime Error"}
+                    </span>
+                    {error.occurrences > 1 && (
+                      <span className="text-xs text-zinc-400">×{error.occurrences}</span>
+                    )}
+                    {error.filename && (
+                      <span className="text-xs text-zinc-500 truncate max-w-full" title={error.filename}>
+                        {error.filename.split("/").pop()}{error.lineno ? `:${error.lineno}` : ""}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs font-mono text-zinc-300 break-words leading-relaxed line-clamp-2 group-open:line-clamp-none">
+                    {error.message}
+                  </p>
+                </div>
+              </summary>
+              {error.stack && (
+                <pre className="mt-3 ml-6 p-3 bg-black/30 rounded-lg border border-zinc-800/50 text-[10px] text-zinc-400 whitespace-pre-wrap break-all font-mono">
+                  {error.stack}
+                </pre>
+              )}
+            </details>
+          ))}
+        </div>
+
+        {/* Footer */}
+        <div className="shrink-0 p-3 bg-[#27272a] flex items-center justify-between border-t border-zinc-800">
+          <div className="flex items-center gap-3 text-xs text-zinc-500 px-2">
+            <button onClick={onDismiss} className="hover:text-zinc-300 transition-colors">
+              Dismiss
+            </button>
+          </div>
+          <Button
+            size="sm"
+            disabled={!canFix}
+            onClick={() => onFix(errors)}
+            className="bg-blue-600 hover:bg-blue-500 text-white border-none h-8 px-4 text-xs font-medium gap-2 shadow-lg shadow-blue-900/20"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            Fix issues
+          </Button>
+        </div>
+    </div>
+  );
+}

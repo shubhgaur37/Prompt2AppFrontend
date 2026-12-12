@@ -1,0 +1,206 @@
+import { useState, useEffect, useRef } from "react";
+import { Play, Loader2, ExternalLink, RefreshCw, Globe } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { api, projectKey } from "@/lib/api";
+import { useToast } from "@/hooks/use-toast";
+
+import { RuntimeErrorAlert, RuntimeError } from "@/components/RuntimeErrorAlert";
+import { PreviewWelcome } from "@/components/PreviewWelcome";
+import type { PreviewFeedback } from "@/lib/types";
+
+interface PreviewPanelProps {
+  projectId: string;
+  canDeploy: boolean;
+  generatedPreview?: { url: string; generation: string } | null;
+  previewFeedback?: PreviewFeedback | null;
+  onDismissFeedback?: () => void;
+  canFix: boolean;
+  onFix: (errors: RuntimeError[]) => boolean;
+}
+
+// Match the backend preview.domain property in local development and deployed environments.
+const previewDomain = import.meta.env.VITE_PREVIEW_DOMAIN ?? "localhost";
+
+function previewAddress(value: string | null, projectId: string) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) && url.origin !== window.location.origin
+      && url.hostname === `project-${projectId}.${previewDomain}`
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFeedback, onDismissFeedback, canFix, onFix }: PreviewPanelProps) {
+  const storageKey = projectKey("preview", projectId);
+  const [previewUrl, setPreviewUrl] = useState(() => previewAddress(localStorage.getItem(storageKey), projectId));
+  const [runtimeErrors, setRuntimeErrors] = useState<RuntimeError[]>([]);
+  const [expiredReason, setExpiredReason] = useState<string | null>(null);
+  const [isDeploying, setIsDeploying] = useState(false);
+  const [manualFailure, setManualFailure] = useState<string | null>(null);
+  const [showReady, setShowReady] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const iframe = useRef<HTMLIFrameElement>(null);
+  const { toast } = useToast();
+  const feedback: PreviewFeedback | null = isDeploying ? { stage: "building" } :
+    previewFeedback ?? (manualFailure ? { stage: "failed", message: manualFailure } : showReady ? { stage: "ready" } : null);
+
+  useEffect(() => {
+    if (previewFeedback?.stage) setManualFailure(null);
+  }, [previewFeedback?.stage]);
+
+  useEffect(() => {
+    if (!showReady) return;
+    const timer = window.setTimeout(() => setShowReady(false), 1100);
+    return () => window.clearTimeout(timer);
+  }, [showReady, revision]);
+
+  const dismissFeedback = () => {
+    setManualFailure(null);
+    onDismissFeedback?.();
+  };
+
+  useEffect(() => {
+    if (!generatedPreview) return;
+    const address = previewAddress(generatedPreview.url, projectId);
+    if (!address) return;
+    localStorage.setItem(storageKey, address);
+    setPreviewUrl(address);
+    setExpiredReason(null);
+    setRuntimeErrors([]);
+    setShowReady(true);
+    setRevision((value) => value + 1);
+  }, [generatedPreview, projectId, storageKey]);
+
+  const handleDeploy = async () => {
+    if (!canDeploy || isDeploying) return;
+    setIsDeploying(true);
+    setManualFailure(null);
+    setShowReady(false);
+    onDismissFeedback?.();
+
+    try {
+      const response = await api.deploy(projectId);
+      const address = previewAddress(response.previewUrl, projectId);
+      if (!address) throw new Error("Invalid preview URL");
+      localStorage.setItem(storageKey, address);
+      setPreviewUrl(address);
+      setExpiredReason(null);
+      setShowReady(true);
+      handleRefresh();
+      toast({
+        title: "Deployment successful",
+        description: "Your preview is now ready",
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Something went wrong";
+      setManualFailure(message);
+      toast({
+        title: "Deployment failed",
+        description: message,
+        variant: "destructive",
+      });
+    } finally {
+      setIsDeploying(false);
+    }
+  };
+
+  const handleRefresh = () => {
+    setRuntimeErrors([]);
+    setRevision((v) => v + 1);
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-background">
+      {/* URL Bar */}
+      <div className="h-12 shrink-0 flex items-center gap-2 px-3 border-b border-border/50 bg-panel">
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={handleRefresh}
+            disabled={!previewUrl}
+            className="h-7 w-7 text-muted-foreground hover:text-foreground"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </Button>
+        </div>
+
+        <div className="flex-1 flex items-center h-8 px-3 rounded-md bg-muted/50 text-sm text-muted-foreground">
+          <Globe className="w-3.5 h-3.5 mr-2 shrink-0" />
+          <span className="truncate">
+            {previewUrl || (canDeploy ? "Click 'Run Preview' to deploy" : "No active preview")}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {previewUrl && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => window.open(previewUrl, "_blank", "noopener,noreferrer")}
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Button>
+          )}
+          <Button
+            onClick={handleDeploy}
+            disabled={!canDeploy || isDeploying}
+            size="sm"
+            className="h-7 px-3 bg-primary hover:bg-primary/90 text-xs font-medium"
+          >
+            {isDeploying ? (
+              <>
+                <Loader2 className="w-3 h-3 mr-1.5 animate-spin" />
+                Deploying
+              </>
+            ) : (
+              <>
+                <Play className="w-3 h-3 mr-1.5" />
+                Run Preview
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+
+      {/* Preview Area */}
+      <div className="relative flex-1 min-h-0 bg-[#1a1a1a]">
+        {previewUrl && (
+          <iframe
+            key={revision}
+            ref={iframe}
+            src={previewUrl}
+            className="w-full h-full border-0"
+            title="Preview"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+          />
+        )}
+        {!previewUrl && !feedback && <PreviewWelcome expiredReason={expiredReason} canDeploy={canDeploy} />}
+        {feedback && (
+          <div className="absolute inset-0 z-10">
+            <PreviewWelcome
+              expiredReason={null}
+              canDeploy={canDeploy}
+              feedback={feedback}
+              onDismiss={previewUrl ? dismissFeedback : undefined}
+            />
+          </div>
+        )}
+        {/* Anchor errors inside the preview area, away from the bottom-right deployment toast. */}
+        {!feedback && <RuntimeErrorAlert
+          errors={runtimeErrors}
+          onDismiss={() => setRuntimeErrors([])}
+          canFix={canFix && !isDeploying}
+          onFix={(errors) => {
+            if (canFix && onFix(errors)) setRuntimeErrors([]);
+          }}
+        />}
+      </div>
+    </div>
+  );
+}
