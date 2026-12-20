@@ -75,6 +75,26 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
     setRevision((value) => value + 1);
   }, [generatedPreview, projectId, storageKey]);
 
+  useEffect(() => {
+    if (!previewUrl) return;
+    let lastActivity = -Infinity;
+    // User interaction with the editor also keeps its open preview alive.
+    // There is deliberately no periodic heartbeat for an unattended browser tab.
+    const reportActivity = (event: Event) => {
+      if (!event.isTrusted || document.visibilityState === "hidden" || Date.now() - lastActivity < 1000) return;
+      lastActivity = Date.now();
+      void fetch(new URL("/__prompt2app/activity", previewUrl), {
+        method: "POST", mode: "no-cors", credentials: "omit", keepalive: true,
+      }).catch(() => {});
+    };
+    window.addEventListener("pointerdown", reportActivity, true);
+    window.addEventListener("keydown", reportActivity, true);
+    return () => {
+      window.removeEventListener("pointerdown", reportActivity, true);
+      window.removeEventListener("keydown", reportActivity, true);
+    };
+  }, [previewUrl]);
+
   const handleDeploy = async () => {
     if (!canDeploy || isDeploying) return;
     setIsDeploying(true);
