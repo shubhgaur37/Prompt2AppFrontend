@@ -76,6 +76,38 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
   }, [generatedPreview, projectId, storageKey]);
 
   useEffect(() => {
+    if (!previewUrl || isDeploying) return;
+    const controller = new AbortController();
+    let checking = false;
+    // Read the latest project-scoped Redis Stream event through the authorized API.
+    // Polling for lifecycle events does not count as preview activity.
+    const check = async () => {
+      if (checking || controller.signal.aborted) return;
+      checking = true;
+      try {
+        const status = await api.getPreviewStatus(projectId, controller.signal);
+        // A missing Redis route is enough to close the preview. The reaper may still be running.
+        if (!controller.signal.aborted && !status.active) {
+          localStorage.removeItem(storageKey);
+          setPreviewUrl(null);
+          setRuntimeErrors([]);
+          setExpiredReason(status.expiredReason ?? "ROUTE_EXPIRED");
+        }
+      } catch {
+        // A temporary API failure is not proof that the preview expired.
+      } finally {
+        checking = false;
+      }
+    };
+    void check();
+    const timer = window.setInterval(check, 10000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [previewUrl, projectId, storageKey, revision, isDeploying]);
+
+  useEffect(() => {
     if (!previewUrl) return;
     let lastActivity = -Infinity;
     // User interaction with the editor also keeps its open preview alive.
