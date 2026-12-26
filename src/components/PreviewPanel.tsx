@@ -76,6 +76,39 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
   }, [generatedPreview, projectId, storageKey]);
 
   useEffect(() => {
+    if (!previewUrl) return;
+    const origin = new URL(previewUrl).origin;
+    function receive(event: MessageEvent) {
+      if (!iframe.current || event.source !== iframe.current.contentWindow || event.origin !== origin) return;
+      const data = event.data;
+      const payload = data?.payload;
+      if (data?.type !== "PreviewError" || typeof payload?.message !== "string") return;
+      const error: RuntimeError = {
+        message: payload.message.slice(0, 4000),
+        stack: typeof payload.stack === "string" ? payload.stack.slice(0, 6000) : undefined,
+        source: typeof data.subType === "string" ? data.subType.slice(0, 60) : undefined,
+        filename: typeof payload.source === "string" ? payload.source.slice(0, 500) : undefined,
+        lineno: Number.isInteger(payload.lineno) ? payload.lineno : undefined,
+        colno: Number.isInteger(payload.colno) ? payload.colno : undefined,
+        occurrences: 1,
+      };
+      // React may batch several messages, so use the latest state for every update.
+      // Repeated errors increment their count instead of filling the list.
+      setRuntimeErrors((previous) => {
+        const index = previous.findIndex((item) => item.message === error.message &&
+          item.source === error.source && item.filename === error.filename &&
+          item.lineno === error.lineno && item.colno === error.colno);
+        if (index === -1) return [...previous, error];
+        return previous.map((item, i) => i === index
+          ? { ...item, occurrences: item.occurrences + 1 }
+          : item);
+      });
+    }
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [previewUrl]);
+
+  useEffect(() => {
     if (!previewUrl || isDeploying) return;
     const controller = new AbortController();
     let checking = false;
