@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Play, Loader2, ExternalLink, RefreshCw, Globe } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { api, projectKey } from "@/lib/api";
+import { api, projectKey, ApiError } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 
 import { RuntimeErrorAlert, RuntimeError } from "@/components/RuntimeErrorAlert";
@@ -45,7 +45,8 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
   const [revision, setRevision] = useState(0);
   const iframe = useRef<HTMLIFrameElement>(null);
   const { toast } = useToast();
-  const feedback: PreviewFeedback | null = isDeploying ? { stage: "building" } :
+  const accessUnavailable = expiredReason === "ACCESS_UNAVAILABLE";
+  const feedback: PreviewFeedback | null = accessUnavailable ? null : isDeploying ? { stage: "building" } :
     previewFeedback ?? (manualFailure ? { stage: "failed", message: manualFailure } : showReady ? { stage: "ready" } : null);
 
   useEffect(() => {
@@ -64,7 +65,7 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
   };
 
   useEffect(() => {
-    if (!generatedPreview) return;
+    if (!generatedPreview || accessUnavailable) return;
     const address = previewAddress(generatedPreview.url, projectId);
     if (!address) return;
     localStorage.setItem(storageKey, address);
@@ -73,7 +74,7 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
     setRuntimeErrors([]);
     setShowReady(true);
     setRevision((value) => value + 1);
-  }, [generatedPreview, projectId, storageKey]);
+  }, [generatedPreview, projectId, storageKey, accessUnavailable]);
 
   useEffect(() => {
     if (!previewUrl) return;
@@ -126,8 +127,16 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
           setRuntimeErrors([]);
           setExpiredReason(status.expiredReason ?? "ROUTE_EXPIRED");
         }
-      } catch {
-        // A temporary API failure is not proof that the preview expired.
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        // Access denial is different from a temporary API or network failure.
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+          localStorage.removeItem(storageKey);
+          setPreviewUrl(null);
+          setRuntimeErrors([]);
+          setExpiredReason("ACCESS_UNAVAILABLE");
+        }
+        // Temporary failures leave the preview visible for the next poll.
       } finally {
         checking = false;
       }
@@ -161,7 +170,7 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
   }, [previewUrl]);
 
   const handleDeploy = async () => {
-    if (!canDeploy || isDeploying) return;
+    if (!canDeploy || isDeploying || accessUnavailable) return;
     setIsDeploying(true);
     setManualFailure(null);
     setShowReady(false);
@@ -217,7 +226,7 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
         <div className="flex-1 flex items-center h-8 px-3 rounded-md bg-muted/50 text-sm text-muted-foreground">
           <Globe className="w-3.5 h-3.5 mr-2 shrink-0" />
           <span className="truncate">
-            {previewUrl || (canDeploy ? "Click 'Run Preview' to deploy" : "No active preview")}
+            {previewUrl || (accessUnavailable ? "Access unavailable" : canDeploy ? "Click 'Run Preview' to deploy" : "No active preview")}
           </span>
         </div>
 
@@ -234,7 +243,7 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
           )}
           <Button
             onClick={handleDeploy}
-            disabled={!canDeploy || isDeploying}
+            disabled={!canDeploy || isDeploying || accessUnavailable}
             size="sm"
             className="h-7 px-3 bg-primary hover:bg-primary/90 text-xs font-medium"
           >

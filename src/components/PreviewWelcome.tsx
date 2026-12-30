@@ -173,12 +173,13 @@ export function PreviewWelcome({ expiredReason, canDeploy, feedback, onDismiss }
           </>
         ) : expiredReason ? (
           <div className="preview-welcome__message">
-            <h2 className="preview-welcome__title">Pick up where you left off.</h2>
+            <h2 className="preview-welcome__title">{expiredReason === "ACCESS_UNAVAILABLE" ? "Access unavailable." : "Pick up where you left off."}</h2>
             <p className="preview-welcome__caption" role="status">
               {expiredReason === "INACTIVITY" ? "Preview expired due to inactivity."
+                : expiredReason === "ACCESS_UNAVAILABLE" ? "You no longer have access to this project."
                 : expiredReason === "ROUTE_EXPIRED" ? "Preview expired." : "Preview is no longer available."}
             </p>
-            {canDeploy && <p className="preview-welcome__hint">Click Run Preview to start it again.</p>}
+            {canDeploy && expiredReason !== "ACCESS_UNAVAILABLE" && <p className="preview-welcome__hint">Click Run Preview to start it again.</p>}
           </div>
         ) : (
           <MessageStory messages={welcomeMessages} animate />

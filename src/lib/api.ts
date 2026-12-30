@@ -30,6 +30,14 @@ export const projectKey = (key: string, project: string) =>
   `prompt2app:${getUserInfo()?.id}:${project}:${key}`;
 export const canEdit = (role?: ProjectRole) => role === "OWNER" || role === "EDITOR";
 
+// Preserve the HTTP status so callers can distinguish access failures from temporary failures.
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function request(path: string, init: RequestInit = {}) {
   const publicRoute = path === "/auth/login" || path === "/auth/signup";
   const token = publicRoute ? null : getAuthToken();
@@ -48,7 +56,7 @@ async function request(path: string, init: RequestInit = {}) {
   const fields = error?.errors
     ?.map?.((e: { fieldName: string; error: string }) => e.fieldName + " " + e.error)
     .join(", ");
-  throw new Error(fields || error?.message || error?.detail || `Request failed (HTTP ${response.status})`);
+  throw new ApiError(fields || error?.message || error?.detail || `Request failed (HTTP ${response.status})`, response.status);
 }
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
