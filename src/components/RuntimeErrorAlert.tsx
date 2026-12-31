@@ -1,4 +1,5 @@
-import { AlertCircle, X, Wrench, ChevronDown, ChevronRight } from "lucide-react";
+import { useRef, useState, useEffect, type PointerEvent } from "react";
+import { AlertCircle, X, Wrench, ChevronDown, ChevronRight, GripVertical } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export interface RuntimeError {
@@ -19,13 +20,60 @@ interface RuntimeErrorAlertProps {
 }
 
 export function RuntimeErrorAlert({ errors, onDismiss, onFix, canFix }: RuntimeErrorAlertProps) {
-  if (errors.length === 0) return null;
+  const panel = useRef<HTMLDivElement>(null);
+  const dragOffset = useRef<{ x: number; y: number } | null>(null);
+  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const visible = errors.length > 0;
+
+  useEffect(() => {
+    if (!visible) {
+      dragOffset.current = null;
+      setPosition(null);
+    }
+  }, [visible]);
+
+  const startDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !panel.current) return;
+    const rect = panel.current.getBoundingClientRect();
+    dragOffset.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    // Keep receiving drag events when the pointer moves across the preview iframe.
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const moveDrag = (event: PointerEvent<HTMLDivElement>) => {
+    const box = panel.current;
+    const offset = dragOffset.current;
+    if (!box?.parentElement || !offset) return;
+    const bounds = box.parentElement.getBoundingClientRect();
+    const rect = box.getBoundingClientRect();
+    // Store a fraction of the available space so the alert stays inside the
+    // preview even when the user resizes the editor or expands an error.
+    const x = (event.clientX - bounds.left - offset.x) / Math.max(1, bounds.width - rect.width);
+    const y = (event.clientY - bounds.top - offset.y) / Math.max(1, bounds.height - rect.height);
+    setPosition({ x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) });
+  };
+
+  if (!visible) return null;
 
   return (
-    <div className="absolute bottom-4 left-4 z-50 flex flex-col w-[400px] max-w-[calc(100%_-_2rem)] max-h-[min(420px,60%)] bg-[#1e1e20] border border-red-500/20 rounded-xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom-5 fade-in duration-300">
-        {/* Header */}
+    <div
+      ref={panel}
+      style={position ? {
+        left: `${position.x * 100}%`, top: `${position.y * 100}%`, bottom: "auto",
+        transform: `translate(${-position.x * 100}%, ${-position.y * 100}%)`,
+      } : undefined}
+      className={`absolute bottom-4 left-4 z-50 flex flex-col w-[400px] max-w-[calc(100%_-_2rem)] max-h-[min(420px,60%)] bg-[#1e1e20] border border-red-500/20 rounded-xl shadow-2xl overflow-hidden ${position ? "" : "animate-in slide-in-from-bottom-5 fade-in duration-300"}`}
+    >
+        {/* Drag the title area; dismissal and repair remain ordinary buttons. */}
         <div className="shrink-0 flex items-center justify-between p-4 bg-red-500/10 border-b border-red-500/10">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-1 items-center gap-3 cursor-grab active:cursor-grabbing touch-none select-none"
+            title="Drag to move issues box"
+            onPointerDown={startDrag}
+            onPointerMove={moveDrag}
+            onPointerUp={() => { dragOffset.current = null; }}
+            onPointerCancel={() => { dragOffset.current = null; }}
+            onLostPointerCapture={() => { dragOffset.current = null; }}>
+            <GripVertical className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
             <div className="w-8 h-8 rounded-full bg-red-500/20 flex items-center justify-center shrink-0">
               <AlertCircle className="w-5 h-5 text-red-500" />
             </div>

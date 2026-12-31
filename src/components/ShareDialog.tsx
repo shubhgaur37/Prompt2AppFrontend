@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -93,6 +93,7 @@ export function ShareDialog({ projectId, trigger, open, onOpenChange }: ShareDia
         <div className="p-6 pb-4">
           <DialogHeader className="mb-4">
             <DialogTitle className="text-xl">Share project</DialogTitle>
+            <DialogDescription className="sr-only">Invite collaborators and manage their project access.</DialogDescription>
           </DialogHeader>
 
           {/* Invite Section */}
