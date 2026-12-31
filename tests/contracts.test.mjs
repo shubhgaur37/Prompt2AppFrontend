@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { api, buildFileTree, canEdit, projectKey } from "../src/lib/api.ts";
+import { ApiError, api, buildFileTree, canEdit, canDelete, projectKey } from "../src/lib/api.ts";
 import { parseEvents, readSpringStream, formatHistory, generatedFiles, savedTurn } from "../src/lib/chat.ts";
 
 let calls, response, store;
@@ -179,4 +179,16 @@ test("project download uses the authenticated ZIP endpoint and preserves its byt
   assert.deepEqual(new Uint8Array(await archive.arrayBuffer()), bytes);
   response = new Response("<html>preview</html>", { headers: { "Content-Type": "text/html" } });
   await assert.rejects(api.downloadProject("18"), /Expected a ZIP archive/);
+});
+
+
+test("only owners can delete projects and contention preserves the retry message", async () => {
+  assert.equal(canDelete("OWNER"), true);
+  assert.equal(canDelete("EDITOR"), false);
+  assert.equal(canDelete("VIEWER"), false);
+  assert.equal(canDelete(undefined), false);
+  const message = "Project is busy with another operation. Please try again shortly.";
+  response = Response.json({ message }, { status: 409 });
+  await assert.rejects(api.deleteProject("3"), (error) =>
+    error instanceof ApiError && error.status === 409 && error.message === message);
 });

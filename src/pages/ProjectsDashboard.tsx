@@ -19,7 +19,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { api, canEdit, isAuthenticated, removeAuthToken, removeUserInfo, getUserInfo } from "@/lib/api";
+import { api, canEdit, canDelete, projectKey, isAuthenticated, removeAuthToken, removeUserInfo, getUserInfo } from "@/lib/api";
 import { ProjectResponse } from "@/lib/types";
 import { useToast } from "@/hooks/use-toast";
 import { generateGradient, cn } from "@/lib/utils";
@@ -87,15 +87,17 @@ export function ProjectsDashboard() {
 
   const handleDeleteProject = async (e: React.MouseEvent, projectId: number) => {
     e.stopPropagation();
+    if (!canDelete(projects.find((project) => project.id === projectId)?.role)) return;
     if (!confirm("Are you sure you want to delete this project? This action cannot be undone.")) return;
 
     try {
       await api.deleteProject(projectId.toString());
-      setProjects(projects.filter((p) => p.id !== projectId));
+      localStorage.removeItem(projectKey("preview", projectId.toString()));
+      setProjects((items) => items.filter((p) => p.id !== projectId));
       toast({ title: "Success", description: "Project deleted successfully" });
     } catch (error) {
       console.error("Failed to delete:", error);
-      toast({ title: "Error", description: "Failed to delete project", variant: "destructive" });
+      toast({ title: "Error", description: error instanceof Error ? error.message : "Failed to delete project", variant: "destructive" });
     }
   };
 
@@ -331,13 +333,15 @@ export function ProjectsDashboard() {
                               <Edit className="w-4 h-4 mr-2" />
                               Rename
                             </DropdownMenuItem>
-                            <DropdownMenuItem
-                              className="text-red-500 focus:text-red-500"
-                              onClick={(e) => handleDeleteProject(e, project.id)}
-                            >
-                              <Trash className="w-4 h-4 mr-2" />
-                              Delete
-                            </DropdownMenuItem>
+                            {canDelete(project.role) && (
+                              <DropdownMenuItem
+                                className="text-red-500 focus:text-red-500"
+                                onClick={(e) => handleDeleteProject(e, project.id)}
+                              >
+                                <Trash className="w-4 h-4 mr-2" />
+                                Delete
+                              </DropdownMenuItem>
+                            )}
                           </>
                         )}
                       </DropdownMenuContent>

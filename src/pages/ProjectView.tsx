@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useNavigate, Navigate } from "react-router-dom";
 import { Code, Sparkles, LogOut, ArrowLeft, MoreVertical, Trash, Edit, Download, Loader2 } from "lucide-react";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable";
@@ -14,7 +14,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { api, canEdit, isAuthenticated, removeAuthToken, getUserInfo, removeUserInfo } from "@/lib/api";
+import { api, ApiError, canEdit, canDelete, projectKey, isAuthenticated, removeAuthToken, getUserInfo, removeUserInfo } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 
@@ -37,6 +37,30 @@ export function ProjectView() {
 
 function Workspace({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
+  const [accessRevoked, setAccessRevoked] = useState(false);
+  const handleAccessRevoked = useCallback(() => {
+    localStorage.removeItem(projectKey("preview", projectId));
+    localStorage.removeItem(projectKey("tabs", projectId));
+    localStorage.removeItem(projectKey("tabs", projectId) + ":active");
+    setAccessRevoked(true);
+  }, [projectId]);
+
+  // Unmount the editor on access denial. This clears the loaded chat, code,
+  // role and dialogs, and the chat hook aborts an in-progress browser request.
+  if (accessRevoked) {
+    return (
+      <main className="grid min-h-screen place-content-center gap-4 px-6 text-center">
+        <h1 className="text-2xl font-semibold">Access unavailable.</h1>
+        <p role="alert" className="text-muted-foreground">You no longer have access to this project.</p>
+        <Button onClick={() => navigate("/projects")}>Back to projects</Button>
+      </main>
+    );
+  }
+  return <ProjectWorkspace projectId={projectId} onAccessRevoked={handleAccessRevoked} />;
+}
+
+function ProjectWorkspace({ projectId, onAccessRevoked }: { projectId: string; onAccessRevoked: () => void }) {
+  const navigate = useNavigate();
   const { toast } = useToast();
   const [viewMode, setViewMode] = useState<ViewMode>("preview");
   const [project, setProject] = useState<ProjectResponse | null>(null);
@@ -44,6 +68,8 @@ function Workspace({ projectId }: { projectId: string }) {
   const [isRenameDialogOpen, setIsRenameDialogOpen] = useState(false);
   const [renameName, setRenameName] = useState("");
   const [downloading, setDownloading] = useState(false);
+  const downloadRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => downloadRequest.current?.abort(), []);
   const editable = canEdit(project?.role);
   const chat = useProjectChat(projectId, editable);
   const busy = ["streaming", "saving", "building", "repairing", "refreshing"].includes(chat.phase);
@@ -55,12 +81,17 @@ function Workspace({ projectId }: { projectId: string }) {
         if (current) setProject({ ...data, role });
       })
       .catch((error) => {
-        if (current) setLoadError(error.message || "Could not open project.");
+        if (!current) return;
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+          onAccessRevoked();
+        } else {
+          setLoadError(error.message || "Could not open project.");
+        }
       });
     return () => {
       current = false;
     };
-  }, [projectId]);
+  }, [projectId, onAccessRevoked]);
 
   const handleLogout = () => {
     removeAuthToken();
@@ -71,8 +102,11 @@ function Workspace({ projectId }: { projectId: string }) {
   const handleDownload = async () => {
     if (!project || busy || downloading) return;
     setDownloading(true);
+    const controller = new AbortController();
+    downloadRequest.current = controller;
     try {
-      const archive = await api.downloadProject(projectId);
+      const archive = await api.downloadProject(projectId, controller.signal);
+      if (controller.signal.aborted) return;
       // Download an authenticated response as a ZIP without navigating away from the editor.
       const url = URL.createObjectURL(archive);
       const link = document.createElement("a");
@@ -83,9 +117,11 @@ function Workspace({ projectId }: { projectId: string }) {
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
+      if (controller.signal.aborted) return;
       toast({ title: "Download failed", description: error instanceof Error ? error.message : "Could not download project", variant: "destructive" });
     } finally {
-      setDownloading(false);
+      if (downloadRequest.current === controller) downloadRequest.current = null;
+      if (!controller.signal.aborted) setDownloading(false);
     }
   };
 
@@ -110,16 +146,17 @@ Please analyze these errors together, identify their root causes and fix the cod
   };
 
   const handleDeleteProject = async () => {
-    if (!projectId) return;
+    if (!canDelete(project?.role) || busy) return;
     if (!confirm("Are you sure you want to delete this project? This action cannot be undone.")) return;
 
     try {
       await api.deleteProject(projectId);
+      localStorage.removeItem(projectKey("preview", projectId));
       navigate("/projects");
       toast({ title: "Success", description: "Project deleted successfully" });
     } catch (error) {
       console.error("Failed to delete:", error);
-      toast({ title: "Error", description: "Failed to delete project", variant: "destructive" });
+      toast({ title: "Error", description: error instanceof Error ? error.message : "Failed to delete project", variant: "destructive" });
     }
   };
 
@@ -190,14 +227,16 @@ Please analyze these errors together, identify their root causes and fix the cod
                   <Edit className="w-4 h-4 mr-2" />
                   Rename
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="text-red-500 focus:text-red-500"
-                  disabled={busy}
-                  onClick={handleDeleteProject}
-                >
-                  <Trash className="w-4 h-4 mr-2" />
-                  Delete
-                </DropdownMenuItem>
+                {canDelete(project?.role) && (
+                  <DropdownMenuItem
+                    className="text-red-500 focus:text-red-500"
+                    disabled={busy}
+                    onClick={handleDeleteProject}
+                  >
+                    <Trash className="w-4 h-4 mr-2" />
+                    Delete
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           )}
@@ -317,6 +356,7 @@ Please analyze these errors together, identify their root causes and fix the cod
                     generatedPreview={chat.generatedPreview}
                     previewFeedback={chat.previewFeedback}
                     onDismissFeedback={chat.dismissPreviewFeedback}
+                    onAccessRevoked={onAccessRevoked}
                     canFix={editable && chat.phase === "idle"}
                     onFix={handleFixErrors}
                   />

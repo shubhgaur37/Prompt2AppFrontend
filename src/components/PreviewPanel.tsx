@@ -14,6 +14,7 @@ interface PreviewPanelProps {
   generatedPreview?: { url: string; generation: string } | null;
   previewFeedback?: PreviewFeedback | null;
   onDismissFeedback?: () => void;
+  onAccessRevoked?: () => void;
   canFix: boolean;
   onFix: (errors: RuntimeError[]) => boolean;
 }
@@ -34,7 +35,7 @@ function previewAddress(value: string | null, projectId: string) {
   }
 }
 
-export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFeedback, onDismissFeedback, canFix, onFix }: PreviewPanelProps) {
+export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFeedback, onDismissFeedback, onAccessRevoked, canFix, onFix }: PreviewPanelProps) {
   const storageKey = projectKey("preview", projectId);
   const [previewUrl, setPreviewUrl] = useState(() => previewAddress(localStorage.getItem(storageKey), projectId));
   const [runtimeErrors, setRuntimeErrors] = useState<RuntimeError[]>([]);
@@ -44,10 +45,13 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
   const [showReady, setShowReady] = useState(false);
   const [revision, setRevision] = useState(0);
   const iframe = useRef<HTMLIFrameElement>(null);
+  const deploymentRequest = useRef<AbortController | null>(null);
   const { toast } = useToast();
   const accessUnavailable = expiredReason === "ACCESS_UNAVAILABLE";
   const feedback: PreviewFeedback | null = accessUnavailable ? null : isDeploying ? { stage: "building" } :
     previewFeedback ?? (manualFailure ? { stage: "failed", message: manualFailure } : showReady ? { stage: "ready" } : null);
+
+  useEffect(() => () => deploymentRequest.current?.abort(), []);
 
   useEffect(() => {
     if (previewFeedback?.stage) setManualFailure(null);
@@ -110,22 +114,34 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
   }, [previewUrl]);
 
   useEffect(() => {
-    if (!previewUrl || isDeploying) return;
+    if (accessUnavailable) return;
     const controller = new AbortController();
     let checking = false;
-    // Read the latest project-scoped Redis Stream event through the authorized API.
+    // Check on project open, even without a cached URL, so viewers can discover an active preview.
     // Polling for lifecycle events does not count as preview activity.
     const check = async () => {
       if (checking || controller.signal.aborted) return;
       checking = true;
       try {
         const status = await api.getPreviewStatus(projectId, controller.signal);
-        // A missing Redis route is enough to close the preview. The reaper may still be running.
-        if (!controller.signal.aborted && !status.active) {
+        if (controller.signal.aborted || isDeploying) return;
+        if (status.active) {
+          const address = previewAddress(status.previewUrl, projectId);
+          if (address && address !== previewUrl) {
+            localStorage.setItem(storageKey, address);
+            setPreviewUrl(address);
+            setExpiredReason(null);
+            setRuntimeErrors([]);
+          }
+        } else if (previewUrl) {
+          // The Redis route has expired. The reaper may still be running.
           localStorage.removeItem(storageKey);
           setPreviewUrl(null);
           setRuntimeErrors([]);
           setExpiredReason(status.expiredReason ?? "ROUTE_EXPIRED");
+        } else if (status.expiredReason) {
+          // The reaper may publish the expiry reason after the route disappears.
+          setExpiredReason(status.expiredReason);
         }
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -135,6 +151,10 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
           setPreviewUrl(null);
           setRuntimeErrors([]);
           setExpiredReason("ACCESS_UNAVAILABLE");
+          deploymentRequest.current?.abort();
+          setIsDeploying(false);
+          // Let the workspace clear all project controls and cached content.
+          onAccessRevoked?.();
         }
         // Temporary failures leave the preview visible for the next poll.
       } finally {
@@ -147,7 +167,7 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [previewUrl, projectId, storageKey, revision, isDeploying]);
+  }, [previewUrl, projectId, storageKey, revision, isDeploying, accessUnavailable, onAccessRevoked]);
 
   useEffect(() => {
     if (!previewUrl) return;
@@ -176,8 +196,12 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
     setShowReady(false);
     onDismissFeedback?.();
 
+    const controller = new AbortController();
+    deploymentRequest.current = controller;
     try {
-      const response = await api.deploy(projectId);
+      const response = await api.deploy(projectId, controller.signal);
+      // A completed request must not restore the preview after access is revoked.
+      if (controller.signal.aborted) return;
       const address = previewAddress(response.previewUrl, projectId);
       if (!address) throw new Error("Invalid preview URL");
       localStorage.setItem(storageKey, address);
@@ -190,6 +214,7 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
         description: "Your preview is now ready",
       });
     } catch (error) {
+      if (controller.signal.aborted) return;
       const message = error instanceof Error ? error.message : "Something went wrong";
       setManualFailure(message);
       toast({
@@ -198,7 +223,8 @@ export function PreviewPanel({ projectId, canDeploy, generatedPreview, previewFe
         variant: "destructive",
       });
     } finally {
-      setIsDeploying(false);
+      if (deploymentRequest.current === controller) deploymentRequest.current = null;
+      if (!controller.signal.aborted) setIsDeploying(false);
     }
   };
 

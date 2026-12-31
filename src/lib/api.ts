@@ -29,12 +29,16 @@ export function getUserInfo(): AuthResponse["user"] | null {
 export const projectKey = (key: string, project: string) =>
   `prompt2app:${getUserInfo()?.id}:${project}:${key}`;
 export const canEdit = (role?: ProjectRole) => role === "OWNER" || role === "EDITOR";
+export const canDelete = (role?: ProjectRole) => role === "OWNER";
 
 // Preserve the HTTP status so callers can distinguish access failures from temporary failures.
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
     super(message);
     this.name = "ApiError";
+    this.status = status;
   }
 }
 
@@ -137,16 +141,16 @@ export const api = {
     const file = await json<{ content: string }>(`/projects/${id}/files/${encodePath(path)}`, { signal });
     return file.content;
   },
-  async downloadProject(id: string) {
-    const response = await request(`/projects/${id}/download`);
+  async downloadProject(id: string, signal?: AbortSignal) {
+    const response = await request(`/projects/${id}/download`, { signal });
     if (!response.headers.get("content-type")?.includes("application/zip")) {
       throw new Error("Expected a ZIP archive from the server.");
     }
     return response.blob();
   },
-  deploy: (id: string) => json<{ previewUrl: string }>(`/projects/${id}/deploy`, { method: "POST" }),
+  deploy: (id: string, signal?: AbortSignal) => json<{ previewUrl: string }>(`/projects/${id}/deploy`, { method: "POST", signal }),
   getPreviewStatus: (id: string, signal?: AbortSignal) =>
-    json<{ active: boolean; expiredReason: string | null }>(`/projects/${id}/preview/status`, { signal }),
+    json<{ active: boolean; expiredReason: string | null; previewUrl: string | null }>(`/projects/${id}/preview/status`, { signal }),
   getChatHistory: (id: string, signal?: AbortSignal) =>
     json<ChatMessage[]>(`/projects/${id}/chat`, { signal }),
   async streamChat(id: string, message: string, signal: AbortSignal, onText: (chunk: string) => void) {

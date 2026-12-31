@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import { PreviewPanel } from "@/components/PreviewPanel";
 import { PreviewWelcome } from "@/components/PreviewWelcome";
-import { api, projectKey } from "@/lib/api";
+import { api, projectKey, ApiError } from "@/lib/api";
 
 afterEach(() => {
   cleanup();
@@ -23,10 +23,12 @@ it.each([
   });
   const url = "http://project-3.localhost:8090/";
   localStorage.setItem(projectKey("preview", "3"), url);
-  vi.spyOn(api, "getPreviewStatus")
-    .mockResolvedValueOnce({ active: false, expiredReason })
-    .mockResolvedValue({ active: true, expiredReason: null });
-  vi.spyOn(api, "deploy").mockResolvedValue({ previewUrl: url });
+  const getStatus = vi.spyOn(api, "getPreviewStatus")
+    .mockResolvedValue({ active: false, expiredReason, previewUrl: null });
+  vi.spyOn(api, "deploy").mockImplementation(async () => {
+    getStatus.mockResolvedValue({ active: true, expiredReason: null, previewUrl: url });
+    return { previewUrl: url };
+  });
 
   render(<PreviewPanel projectId="3" canDeploy canFix onFix={() => false} />);
 
@@ -67,7 +69,7 @@ it("shows live generation stages over an existing preview without unmounting it"
     removeItem: (key: string) => storage.delete(key),
   });
   localStorage.setItem(projectKey("preview", "3"), "http://project-3.localhost:8090/");
-  vi.spyOn(api, "getPreviewStatus").mockResolvedValue({ active: true, expiredReason: null });
+  vi.spyOn(api, "getPreviewStatus").mockResolvedValue({ active: true, expiredReason: null, previewUrl: "http://project-3.localhost:8090/" });
   const dismiss = vi.fn();
   const props = { projectId: "3", canDeploy: false, canFix: false, onFix: () => false, onDismissFeedback: dismiss };
   const { rerender } = render(<PreviewPanel {...props} previewFeedback={{ stage: "generating" }} />);
@@ -87,4 +89,88 @@ it("shows live generation stages over an existing preview without unmounting it"
   expect(dismiss).toHaveBeenCalledOnce();
   rerender(<PreviewPanel {...props} previewFeedback={null} />);
   expect(screen.getByTitle("Preview")).toBe(iframe);
+});
+
+
+it("discovers an existing preview for a viewer with no cached URL", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  const url = "http://project-3.localhost:8090/";
+  vi.spyOn(api, "getPreviewStatus").mockResolvedValue({ active: true, expiredReason: null, previewUrl: url });
+  const deploy = vi.spyOn(api, "deploy");
+
+  render(<PreviewPanel projectId="3" canDeploy={false} canFix={false} onFix={() => false} />);
+
+  expect(await screen.findByTitle("Preview")).toHaveAttribute("src", url);
+  expect(screen.getByRole("button", { name: "Run Preview" })).toBeDisabled();
+  expect(deploy).not.toHaveBeenCalled();
+});
+
+it.each([403, 404])("closes a cached preview on HTTP %s", async (status) => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  const url = "http://project-3.localhost:8090/";
+  localStorage.setItem(projectKey("preview", "3"), url);
+  vi.spyOn(api, "getPreviewStatus").mockRejectedValue(new ApiError("Access denied", status));
+
+  render(<PreviewPanel projectId="3" canDeploy canFix onFix={() => false} />);
+
+  expect(await screen.findByText("You no longer have access to this project.")).toBeInTheDocument();
+  expect(screen.queryByTitle("Preview")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Run Preview" })).toBeDisabled();
+  expect(localStorage.getItem(projectKey("preview", "3"))).toBeNull();
+});
+
+it("keeps a preview on temporary failures without revoking workspace access", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  const url = "http://project-3.localhost:8090/";
+  localStorage.setItem(projectKey("preview", "3"), url);
+  const status = vi.spyOn(api, "getPreviewStatus").mockRejectedValue(new ApiError("Unavailable", 503));
+  const revoke = vi.fn();
+  render(<PreviewPanel projectId="3" canDeploy canFix onFix={() => false} onAccessRevoked={revoke} />);
+  await waitFor(() => expect(status).toHaveBeenCalled());
+  expect(screen.getByTitle("Preview")).toHaveAttribute("src", url);
+  expect(revoke).not.toHaveBeenCalled();
+});
+
+it("aborts a deployment and ignores its late response when project access is lost", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  const url = "http://project-3.localhost:8090/";
+  const status = vi.spyOn(api, "getPreviewStatus")
+    .mockResolvedValueOnce({ active: false, expiredReason: null, previewUrl: null })
+    .mockRejectedValue(new ApiError("Access denied", 403));
+  let complete!: (value: { previewUrl: string }) => void;
+  let signal: AbortSignal | undefined;
+  vi.spyOn(api, "deploy").mockImplementation((_id, requestSignal) => {
+    signal = requestSignal;
+    return new Promise(resolve => { complete = resolve; });
+  });
+  const revoke = vi.fn();
+  render(<PreviewPanel projectId="3" canDeploy canFix onFix={() => false} onAccessRevoked={revoke} />);
+  await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: "Run Preview" }));
+  await screen.findByText("You no longer have access to this project.");
+  expect(signal?.aborted).toBe(true);
+  expect(revoke).toHaveBeenCalledOnce();
+  await act(async () => complete({ previewUrl: url }));
+  expect(screen.queryByTitle("Preview")).not.toBeInTheDocument();
+  expect(localStorage.getItem(projectKey("preview", "3"))).toBeNull();
 });
