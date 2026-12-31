@@ -1,0 +1,6 @@
+# Only the compiled frontend and the server configuration enter the runtime image.
+*
+!Dockerfile
+!nginx.conf
+!dist/
+!dist/**
