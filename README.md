@@ -8,11 +8,13 @@ Users can generate and edit React applications through chat, inspect the generat
 
 ## Features
 
-- **AI chat** — Stream model responses, tool calls and file changes with live generation progress.
-- **Code workspace** — Browse the file tree, inspect source files with syntax highlighting and download the project as a ZIP.
-- **Live preview** — Display the deployed app, monitor preview availability and reopen an expired preview.
-- **Error recovery** — Display build diagnostics, automatic repair progress and browser runtime errors. The draggable issues panel groups repeated errors and supports user-triggered repair.
-- **Collaboration** — Manage project membership and roles, and disable workspace controls when access is revoked.
+- **Real-time AI streaming** — Server-Sent Events (SSE) deliver model responses, tool activity and generated file changes incrementally. The UI renders code as it arrives and shows generation, saving, building and repair progress.
+- **Live code workspace** — Navigate the project file tree, inspect generated code with syntax highlighting and download the complete source as a ZIP.
+- **Interactive application preview** — Run generated apps in separate Kubernetes preview environments. Vite uses WebSockets for Hot Module Replacement (HMR), so compatible source changes appear without a full page reload.
+- **Automatic build recovery** — Surface compiler diagnostics and automatic repair attempts within the same chat interaction. Browser runtime errors appear in a draggable issues panel with occurrence counts, stack traces and a **Fix issues** action.
+- **Preview lifecycle management** — Discover active previews through status polling, display inactivity expiry and redeploy projects from saved files.
+- **Reliable chat state** — Reconcile streamed responses with persisted chat history, guard against duplicate submissions and support cancellation during generation.
+- **Project collaboration** — Authenticate with JWT, manage project membership and roles, and disable editing and preview controls when access is revoked.
 
 ## Tech stack
 
@@ -119,6 +121,36 @@ Dockerfile                   # Nginx runtime image
 vite.config.ts               # Development proxy and build configuration
 ```
 
+## Frontend architecture
+
+The editor uses distinct communication paths for chat generation, interactive previews and lifecycle updates.
+
+```mermaid
+flowchart LR
+    UI["React workspace"]
+    API["Spring Boot API"]
+    PROXY["Preview reverse proxy"]
+    VITE["Vite in project pod"]
+    FRAME["Preview iframe"]
+
+    UI -->|"REST requests and status polling"| API
+    UI -->|"POST /api/chat/stream"| API
+    API -->|"SSE · text, files, build status"| UI
+    FRAME <-->|"HTTP and HMR WebSocket"| PROXY
+    PROXY <-->|"HTTP and WebSocket"| VITE
+    FRAME -->|"postMessage · runtime errors"| UI
+```
+
+| Design concept | Implementation |
+| --- | --- |
+| Server-Sent Events (SSE) | Incremental response parsing over a streaming POST request, with React updates batched using animation frames. |
+| WebSocket forwarding | The reverse proxy forwards Vite's HMR connection to the assigned preview pod. |
+| State reconciliation | The saved chat history is fetched after streaming completes to confirm persistence. |
+| Periodic polling | Preview status is checked independently of the chat stream, including when a viewer first opens a project. |
+| Request cancellation | AbortController cancels in-flight browser requests during generation or workspace navigation. |
+| Cross-origin communication | Runtime errors cross the iframe boundary using postMessage. The editor verifies the sender and origin. |
+| Access control | Role-based UI controls and API authorization checks work together. Revoked access clears the preview and disables project actions. |
+
 ## Workspace behavior
 
 ### Streaming chat
@@ -131,6 +163,7 @@ vite.config.ts               # Development proxy and build configuration
 ### Preview lifecycle
 
 - A successful generation supplies the preview URL over SSE. **Run Preview** can also request deployment explicitly.
+- When files are synchronized into a running pod, Vite detects the changes and sends HMR updates to the preview iframe through the reverse proxy. Dependency changes may require a full reload.
 - The workspace checks preview status on project open and every ten seconds. This allows authorized collaborators to discover active previews and lets the UI detect expiry or revoked access.
 - Preview status polling does not extend the inactivity timer. Actual interaction is reported through the preview proxy.
 - Generated apps run in a separate origin. The error relay uses browser messages, and the editor checks the message origin and iframe source before accepting them.
